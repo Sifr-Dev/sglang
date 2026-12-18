@@ -362,12 +362,13 @@ def _init_parallel_groups(
         tp_size=tp_size,
     )
 
+    deepep_hccl_buffer_size = None
     if backend == "hccl" and envs.SGLANG_NPU_AUTOTUNE_DEEPEP_HCCL.get():
         from sglang.srt.hardware_backend.npu.deepep_hccl import (
-            configure_deepep_hccl,
+            get_deepep_hccl_buffer_size,
         )
 
-        configure_deepep_hccl(server_args)
+        deepep_hccl_buffer_size = get_deepep_hccl_buffer_size(server_args)
     init_distributed_environment(
         backend=backend,
         world_size=world_size,
@@ -381,6 +382,7 @@ def _init_parallel_groups(
         elastic_mooncake_ep_enabled=elastic_mooncake_ep_enabled,
     )
     initialize_model_parallel(
+        deepep_hccl_buffer_size=deepep_hccl_buffer_size,
         enable_symm_mem=get_exec().comm.enable_symm_mem,
         # Only WORLD is extended during scale-up. The joiner's model-parallel
         # groups are fixed groups local to its launch cohort.

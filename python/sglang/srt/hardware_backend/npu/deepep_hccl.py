@@ -34,17 +34,17 @@ def _required_mib(rows, hidden, topk, per_round, streamed_dispatch, streamed_com
     return size
 
 
-def configure_deepep_hccl(server_args) -> None:
+def get_deepep_hccl_buffer_size(server_args) -> int | None:
     moe = get_exec().moe
     if (
         moe.moe_a2a_backend != "deepep"
         or moe.deepep_mode not in ("normal", "auto")
         or get_parallel().moe_ep_size <= 1
-        or os.environ.get("DEEP_USE_MODE", "default") != "default"
+        or os.environ.get("DEEP_USE_MODE", "default").lower() != "default"
         or os.environ.get("DEEPEP_HCCL_BUFFSIZE")
         or os.environ.get("HCCL_BUFFSIZE")
     ):
-        return
+        return None
 
     schedule = get_schedule()
     rows = schedule.max_prefill_tokens
@@ -80,5 +80,5 @@ def configure_deepep_hccl(server_args) -> None:
         streamed,
         bool(combine),
     )
-    os.environ["DEEPEP_HCCL_BUFFSIZE"] = str(size)
     logger.info("DeepEP normal dispatch HCCL buffer: %d MiB", size)
+    return size
