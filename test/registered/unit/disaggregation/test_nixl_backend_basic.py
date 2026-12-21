@@ -904,46 +904,48 @@ class TestNixlTransferWorker(CustomTestCase):
 
     def test_staging_fanout_defer_skips_completed_peer(self):
         room = 28
-        mgr = self._make_manager(room)
-        base_peer = mgr.decode_kv_args_table["agent"]
-        mgr.transfer_infos[room] = {
-            agent: _transfer_info(
-                room, agent, port=5555 + i, kv_index=100 + i, required=2
+        peers = [
+            self._worker_peer(
+                f"agent{i}",
+                staging=0x8000 + i * 0x1000,
+                attn_tp_size=2,
+                tp_rank=i,
+                staging_total_size=0x1000,
             )
-            for i, agent in enumerate(("agent0", "agent1"))
+            for i in range(2)
+        ]
+        mgr = self._make_manager(room, peers[0])
+        mgr._peers = {peer.agent_name: peer for peer in peers}
+        mgr.transfer_infos[room] = {
+            peer: _transfer_info(
+                room,
+                peer.agent_name,
+                port=5555 + i,
+                kv_index=100 + i,
+                required=2,
+            )
+            for i, peer in enumerate(peers)
         }
-        mgr.decode_kv_args_table = {}
-        for i, agent in enumerate(("agent0", "agent1")):
-            peer = SimpleNamespace(**vars(base_peer))
-            peer.decode_tp_size = 2
-            peer.decode_tp_rank = i
-            peer.staging_base_ptr = 0x8000 + i * 0x1000
-            peer.dst_kv_item_len = 16
-            mgr.decode_kv_args_table[agent] = peer
         mgr.enable_staging = True
         mgr._staging_ctx = PrefillStagingContext()
         mgr.transport.status = MagicMock(return_value=DONE)
         mgr.send_chunk_ready = MagicMock()
-        mgr.send_aux = MagicMock(side_effect=lambda peer, *args: [f"aux-{peer}"])
+        mgr.send_aux = MagicMock(
+            side_effect=lambda peer, *args: [f"aux-{peer.agent_name}"]
+        )
         sent_kv_peers = []
-
-        def send_staged(peer, *args, **kwargs):
-            sent_kv_peers.append(peer)
-            return [f"kv-{peer}"]
-
-        mgr.send_kvcache_staged = send_staged
         ready_calls = defaultdict(int)
 
-        class FakeStrategy:
-            staging_buffer = object()
+        def stage(_strategy, chunk, _indices, _req, peer, queue):
+            ready_calls[peer.agent_name] += 1
+            if peer.agent_name == "agent1" and ready_calls["agent1"] == 1:
+                queue.put(chunk)
+                return None, True, 0
+            sent_kv_peers.append(peer.agent_name)
+            return [f"kv-{peer.agent_name}"], False, chunk.index_slice.start
 
-            def check_ready(self, req, page_start, num_pages, session_id=None):
-                peer = session_id or req.agent_name
-                ready_calls[peer] += 1
-                ready = not (peer == "agent1" and ready_calls[peer] == 1)
-                return (ready, 0, 0, 0, 0)
-
-        mgr._try_create_staging_strategy = MagicMock(return_value=FakeStrategy())
+        mgr._do_staging_transfer = stage
+        mgr._try_create_staging_strategy = MagicMock(return_value=object())
         chunk = self._make_chunk(room, [1], is_last_chunk=True)
         self._run_staging_worker(mgr, [chunk])
 
@@ -951,6 +953,19 @@ class TestNixlTransferWorker(CustomTestCase):
         self.assertEqual(mgr.send_chunk_ready.call_count, 2)
         self.assertEqual(mgr.send_aux.call_count, 2)
         self.assertEqual(mgr.request_status[room], KVPoll.Success)
+
+    def test_non_staging_chunk_does_not_allocate_completed_peers(self):
+        room = 29
+        mgr = self._make_manager(room)
+        mgr.send_kvcache = MagicMock(return_value=["kv"])
+        mgr.send_aux = MagicMock(return_value=["aux"])
+        mgr._cp_slice_pack_buffers = []
+        chunk = self._make_chunk(room, [1], is_last_chunk=True)
+
+        self._run_worker_once(mgr, chunk)
+
+        self.assertIsNone(chunk.completed_peers)
+        self.assertEqual(mgr.send_kvcache.call_count, 1)
 
     def test_early_send_wait_event_is_synchronized_before_the_staging_gather(self):
         """With staging on, the wait precedes the staging strategy build.
