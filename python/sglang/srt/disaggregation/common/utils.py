@@ -31,9 +31,8 @@ class TransferKVChunk:
     # Set when the staging worker first counts this chunk toward the per-room
     # outstanding count; stays set across re-enqueue on a watermark defer.
     staging_counted: bool = False
-    # Peers whose per-peer send already finished. Allocated lazily only for
-    # staging fan-out chunks that can defer; non-staging chunks and MoRI keep
-    # it None.
+    # Peers whose per-peer send already finished. Allocated only when a
+    # staging chunk actually defers; other chunks and MoRI keep it None.
     completed_peers: Optional[Set[str]] = None
     # Mooncake last-chunk peer results and targets, kept across a retry so the
     # room is concluded only after every peer has completed once.

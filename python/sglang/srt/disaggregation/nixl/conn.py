@@ -1597,24 +1597,6 @@ class NixlKVManager(StagingManagerMixin, CommonKVManager):
                 )
 
                 reqs_to_be_processed = list(room_transfer_infos.items())
-                if (
-                    self.enable_staging
-                    and staging_strategy is not None
-                    and not self.is_mla_backend
-                    and not self.is_hybrid_mla_backend
-                ):
-                    non_dummy_peers = [
-                        peer
-                        for peer, req in reqs_to_be_processed
-                        if not req.is_dummy
-                    ]
-                    if len(non_dummy_peers) > 1 and any(
-                        peer.layout.attn_tp_size != self.attn_tp_size
-                        and peer.layout.staging_total_size > 0
-                        for peer in non_dummy_peers
-                    ):
-                        if kv_chunk.completed_peers is None:
-                            kv_chunk.completed_peers = set()
                 # Sent after the loop, one pack-buffer window at a time.
                 dcp_reqs = []
 
@@ -1623,6 +1605,12 @@ class NixlKVManager(StagingManagerMixin, CommonKVManager):
                 # per-req loop and `continue` the worker main loop without
                 # touching room status -- the next pop will retry.
                 staging_deferred = False
+                # Peers that completed on this pass are recorded only if the
+                # chunk actually defers, so a non-staging chunk allocates nothing.
+                staging_tracks_peers = (
+                    self.enable_staging and staging_strategy is not None
+                )
+                sent_peer_ids = [] if staging_tracks_peers else None
 
                 for peer, req in reqs_to_be_processed:
                     assert room == req.room
@@ -1713,6 +1701,11 @@ class NixlKVManager(StagingManagerMixin, CommonKVManager):
                                 # reqs for this chunk and let the worker loop
                                 # pick it up again on the next pop.
                                 staging_deferred = True
+                                if sent_peer_ids:
+                                    if kv_chunk.completed_peers is None:
+                                        kv_chunk.completed_peers = set(sent_peer_ids)
+                                    else:
+                                        kv_chunk.completed_peers.update(sent_peer_ids)
                                 break
 
                         if kv_handles is None:
@@ -1806,8 +1799,8 @@ class NixlKVManager(StagingManagerMixin, CommonKVManager):
                             peer.layout.tp_rank
                         ):
                             # KV pages only; the peer sends state and aux.
-                            if not dcp_pending and kv_chunk.completed_peers is not None:
-                                kv_chunk.completed_peers.add(peer_id)
+                            if not dcp_pending and sent_peer_ids is not None:
+                                sent_peer_ids.append(peer_id)
                             continue
                         if kv_chunk.state_indices:
                             state_xfer_handles = self.maybe_send_extra(
@@ -1833,8 +1826,8 @@ class NixlKVManager(StagingManagerMixin, CommonKVManager):
                                 )
                             )
 
-                    if not dcp_pending and kv_chunk.completed_peers is not None:
-                        kv_chunk.completed_peers.add(peer_id)
+                    if not dcp_pending and sent_peer_ids is not None:
+                        sent_peer_ids.append(peer_id)
 
                 if dcp_reqs and not staging_deferred:
                     if not self._send_kvcache_dcp_windows(
